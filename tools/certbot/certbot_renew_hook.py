@@ -222,9 +222,9 @@ def perform_dns_challenge(validation_domain, validation_token):
         remaining = int(os.environ.get("CERTBOT_REMAINING_CHALLENGES", "0"))
         if remaining == 0:
             challenge_domains = load_challenge_domains()
+            clear_challenge_domains()
             if not wait_for_dns_propagation(challenge_domains):
                 raise Exception("DNS propagation timed out.")
-            clear_challenge_domains()
         print("DNS challenge completed successfully.")
     else:
         print("Error performing DNS challenge.")
@@ -232,6 +232,7 @@ def perform_dns_challenge(validation_domain, validation_token):
 
 
 def cleanup_dns_challenge(validation_domain, validation_token):
+    clear_challenge_domains()
     domain = get_tld(validation_domain)
 
     headers = {
