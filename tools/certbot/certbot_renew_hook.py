@@ -14,7 +14,8 @@ CHALLENGE_DOMAINS_FILE = "/tmp/certbot_challenge_domains.json"
 DNS_POLL_INTERVAL = 15
 DNS_POLL_TIMEOUT = 600
 DNS_INITIAL_WAIT = 60
-NAMESERVER = "ns.wedos.cz"
+DNS_SETTLE_WAIT = 300
+NAMESERVERS = ["ns.wedos.cz", "ns.wedos.eu", "ns.wedos.com", "ns.wedos.net"]
 
 
 def get_tld(validation_domain):
@@ -52,20 +53,19 @@ def authorize():
 
 
 def save_challenge_domain(fqdn, token):
-    domains = {}
-    if os.path.exists(CHALLENGE_DOMAINS_FILE):
-        with open(CHALLENGE_DOMAINS_FILE, "r") as f:
-            domains = json.load(f)
-    domains[fqdn] = token
+    challenges = load_challenge_domains()
+    challenges.append([fqdn, token])
     with open(CHALLENGE_DOMAINS_FILE, "w") as f:
-        json.dump(domains, f)
+        json.dump(challenges, f)
 
 
 def load_challenge_domains():
     if os.path.exists(CHALLENGE_DOMAINS_FILE):
         with open(CHALLENGE_DOMAINS_FILE, "r") as f:
-            return json.load(f)
-    return {}
+            challenges = json.load(f)
+        if isinstance(challenges, list):
+            return challenges
+    return []
 
 
 def clear_challenge_domains():
@@ -74,10 +74,7 @@ def clear_challenge_domains():
 
 
 def resolve_nameserver(hostname):
-    try:
-        return socket.getaddrinfo(hostname, 53, socket.AF_INET)[0][4][0]
-    except socket.gaierror:
-        return "185.8.238.1"
+    return socket.getaddrinfo(hostname, 53, socket.AF_INET)[0][4][0]
 
 
 def build_dns_query(fqdn):
@@ -147,9 +144,9 @@ def parse_dns_response(data):
     return txt_records
 
 
-def check_dns_txt(fqdn, expected_token):
+def check_dns_txt(nameserver, fqdn, expected_token):
     try:
-        ns_ip = resolve_nameserver(NAMESERVER)
+        ns_ip = resolve_nameserver(nameserver)
         query = build_dns_query(fqdn)
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.settimeout(5)
@@ -168,22 +165,25 @@ def wait_for_dns_propagation(challenge_domains):
     print(f"Waiting {DNS_INITIAL_WAIT}s for initial DNS propagation before polling...")
     sleep(DNS_INITIAL_WAIT)
     print(
-        f"Polling DNS for {len(challenge_domains)} challenge record(s) "
-        f"(interval={DNS_POLL_INTERVAL}s, timeout={DNS_POLL_TIMEOUT}s)..."
+        f"Polling {len(NAMESERVERS)} nameservers for {len(challenge_domains)} "
+        f"challenge record(s) (interval={DNS_POLL_INTERVAL}s, timeout={DNS_POLL_TIMEOUT}s)..."
     )
     elapsed = 0
     while elapsed < DNS_POLL_TIMEOUT:
-        all_resolved = True
-        for fqdn, token in challenge_domains.items():
-            if not check_dns_txt(fqdn, token):
-                all_resolved = False
-                break
-        if all_resolved:
+        pending = [
+            f"{fqdn}@{nameserver}"
+            for fqdn, token in challenge_domains
+            for nameserver in NAMESERVERS
+            if not check_dns_txt(nameserver, fqdn, token)
+        ]
+        if not pending:
             print(f"All DNS TXT records resolved after {elapsed}s.")
+            print(f"Waiting {DNS_SETTLE_WAIT}s for remaining anycast nodes to catch up...")
+            sleep(DNS_SETTLE_WAIT)
             return True
         sleep(DNS_POLL_INTERVAL)
         elapsed += DNS_POLL_INTERVAL
-        print(f"  Waiting... ({elapsed}s/{DNS_POLL_TIMEOUT}s)")
+        print(f"  Waiting... ({elapsed}s/{DNS_POLL_TIMEOUT}s), pending: {', '.join(pending)}")
     print(f"DNS propagation timeout after {DNS_POLL_TIMEOUT}s.")
     return False
 
