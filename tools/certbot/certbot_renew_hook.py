@@ -8,7 +8,7 @@ import struct
 from dotenv import load_dotenv
 import sys
 import json
-from time import sleep
+from time import monotonic, sleep
 
 CHALLENGE_DOMAINS_FILE = "/tmp/certbot_challenge_domains.json"
 DNS_POLL_INTERVAL = 15
@@ -161,6 +161,15 @@ def check_dns_txt(nameserver, fqdn, expected_token):
     return False
 
 
+def find_pending_records(challenge_domains, deadline):
+    pending = []
+    for fqdn, token in challenge_domains:
+        for nameserver in NAMESERVERS:
+            if monotonic() >= deadline or not check_dns_txt(nameserver, fqdn, token):
+                pending.append(f"{fqdn}@{nameserver}")
+    return pending
+
+
 def wait_for_dns_propagation(challenge_domains):
     print(f"Waiting {DNS_INITIAL_WAIT}s for initial DNS propagation before polling...")
     sleep(DNS_INITIAL_WAIT)
@@ -168,22 +177,23 @@ def wait_for_dns_propagation(challenge_domains):
         f"Polling {len(NAMESERVERS)} nameservers for {len(challenge_domains)} "
         f"challenge record(s) (interval={DNS_POLL_INTERVAL}s, timeout={DNS_POLL_TIMEOUT}s)..."
     )
-    elapsed = 0
-    while elapsed < DNS_POLL_TIMEOUT:
-        pending = [
-            f"{fqdn}@{nameserver}"
-            for fqdn, token in challenge_domains
-            for nameserver in NAMESERVERS
-            if not check_dns_txt(nameserver, fqdn, token)
-        ]
+    start = monotonic()
+    deadline = start + DNS_POLL_TIMEOUT
+    while True:
+        pending = find_pending_records(challenge_domains, deadline)
         if not pending:
-            print(f"All DNS TXT records resolved after {elapsed}s.")
+            print(f"All DNS TXT records resolved after {int(monotonic() - start)}s.")
             print(f"Waiting {DNS_SETTLE_WAIT}s for remaining anycast nodes to catch up...")
             sleep(DNS_SETTLE_WAIT)
             return True
-        sleep(DNS_POLL_INTERVAL)
-        elapsed += DNS_POLL_INTERVAL
-        print(f"  Waiting... ({elapsed}s/{DNS_POLL_TIMEOUT}s), pending: {', '.join(pending)}")
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(DNS_POLL_INTERVAL, remaining))
+        print(
+            f"  Waiting... ({int(monotonic() - start)}s/{DNS_POLL_TIMEOUT}s), "
+            f"pending: {', '.join(pending)}"
+        )
     print(f"DNS propagation timeout after {DNS_POLL_TIMEOUT}s.")
     return False
 
